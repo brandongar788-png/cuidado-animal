@@ -20,7 +20,15 @@ import {
 } from './utils/storage'
 import { avisarPendientesDelDia } from './utils/notifications'
 import { toISODate, today } from './utils/dates'
-import { isSupabaseConfigured, supabase } from './services/supabaseClient'
+import { isSupabaseConfigured, oauthRetornoInicial, supabase } from './services/supabaseClient'
+import {
+  limpiarProveedorOAuthPendiente,
+  limpiarUrlOAuth,
+  leerProveedorOAuthPendiente,
+  nombreProveedor,
+  perfilDesdeUsuario,
+  traducirErrorOAuth,
+} from './utils/oauth'
 import {
   enqueueMany,
   enqueueOperation,
@@ -57,7 +65,11 @@ export default function App() {
   const [user, setUser] = useState(null)
   const userRef = useRef(null)
   userRef.current = user
-  const [authAbierto, setAuthAbierto] = useState(false)
+  const [authAbierto, setAuthAbierto] = useState(() => Boolean(oauthRetornoInicial?.error))
+  const [oauthError, setOauthError] = useState(() =>
+    oauthRetornoInicial?.error ? traducirErrorOAuth(oauthRetornoInicial.mensaje) : '',
+  )
+  const oauthRetornoRef = useRef(oauthRetornoInicial)
   const [syncing, setSyncing] = useState(false)
   const syncingRef = useRef(false)
   const [pendingCount, setPendingCount] = useState(() => loadSyncQueue('local').length)
@@ -368,33 +380,106 @@ export default function App() {
     }
   }, [cancelarReintento, ejecutarSync])
 
+  // Retorno OAuth: si el proveedor o Supabase devolvieron un error, se muestra en español y se limpia la URL.
+  useEffect(() => {
+    const retorno = oauthRetornoRef.current
+    if (!retorno?.error) return
+    setOauthError(traducirErrorOAuth(retorno.mensaje))
+    setAuthAbierto(true)
+    limpiarUrlOAuth()
+    limpiarProveedorOAuthPendiente()
+  }, [])
+
   // Sesión de Supabase (aislada por cuenta — A1)
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) return
+    if (!isSupabaseConfigured || !supabase) {
+      if (oauthRetornoRef.current?.exitoPendiente) {
+        setOauthError('La nube aún no está configurada en este dispositivo.')
+        setAuthAbierto(true)
+        limpiarUrlOAuth()
+      }
+      return
+    }
     let activo = true
+    let esperaOauth = null
+
+    const alTenerSesionOAuth = (usuario) => {
+      const retorno = oauthRetornoRef.current
+      if (!retorno?.exitoPendiente || !usuario) return
+      const perfil = perfilDesdeUsuario(usuario)
+      const proveedor = leerProveedorOAuthPendiente() || perfil.proveedor
+      mostrarAviso('Sesión iniciada con ' + nombreProveedor(proveedor) + '. Sincronizando tu finca…')
+      limpiarUrlOAuth()
+      limpiarProveedorOAuthPendiente()
+      oauthRetornoRef.current = null
+      setOauthError('')
+      setAuthAbierto(false)
+    }
 
     supabase.auth
       .getSession()
-      .then(({ data }) => {
+      .then(({ data, error }) => {
         if (!activo) return
+        if (error && oauthRetornoRef.current?.exitoPendiente) {
+          const texto = traducirErrorOAuth(error.message)
+          setOauthError(texto)
+          setAuthAbierto(true)
+          limpiarUrlOAuth()
+          limpiarProveedorOAuthPendiente()
+          return
+        }
         const usuario = data?.session?.user ?? null
-        if (usuario) activarEspacioUsuario(usuario)
+        if (usuario) {
+          activarEspacioUsuario(usuario)
+          alTenerSesionOAuth(usuario)
+          return
+        }
+        if (!oauthRetornoRef.current?.exitoPendiente) return
+
+        // El intercambio PKCE a veces termina un instante después de getSession.
+        esperaOauth = window.setTimeout(() => {
+          if (!activo || !oauthRetornoRef.current?.exitoPendiente) return
+          supabase.auth.getSession().then(({ data: data2, error: error2 }) => {
+            if (!activo || !oauthRetornoRef.current?.exitoPendiente) return
+            const usuario2 = data2?.session?.user ?? null
+            if (usuario2) {
+              activarEspacioUsuario(usuario2)
+              alTenerSesionOAuth(usuario2)
+              return
+            }
+            const texto = traducirErrorOAuth(error2?.message || 'Unable to exchange external code')
+            setOauthError(texto)
+            setAuthAbierto(true)
+            limpiarUrlOAuth()
+            limpiarProveedorOAuthPendiente()
+          })
+        }, 1200)
       })
-      .catch(() => {
-        /* sin red o sin sesión previa */
+      .catch((err) => {
+        if (!activo) return
+        if (oauthRetornoRef.current?.exitoPendiente) {
+          const texto = traducirErrorOAuth(err?.message)
+          setOauthError(texto)
+          setAuthAbierto(true)
+          limpiarUrlOAuth()
+        }
       })
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (!activo) return
       const usuario = session?.user ?? null
       activarEspacioUsuario(usuario)
+      if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
+        alTenerSesionOAuth(usuario)
+      }
     })
 
     return () => {
       activo = false
+      if (esperaOauth) window.clearTimeout(esperaOauth)
       sub?.subscription?.unsubscribe()
     }
-  }, [activarEspacioUsuario])
+  }, [activarEspacioUsuario, mostrarAviso])
 
   // A1: Sincronización entre pestañas limitada a la clave de la cuenta activa
   useEffect(() => {
@@ -713,6 +798,7 @@ export default function App() {
         onSyncNow={() => ejecutarSync(user?.id, true)}
         onSignOut={cerrarSesion}
         onAviso={mostrarAviso}
+        oauthError={oauthError}
       />
 
       {/* Deshacer: gestación apagada al cambiar el sexo */}

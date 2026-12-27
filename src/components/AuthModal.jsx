@@ -1,8 +1,16 @@
 import { useEffect, useState } from 'react'
 import { Cloud, CloudOff, LogIn, LogOut, RefreshCw, ShieldCheck, UserPlus, Wifi, WifiOff, AlertTriangle } from 'lucide-react'
 import Modal from './Modal'
+import OAuthButtons from './OAuthButtons'
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient'
 import { formatBogotaTime } from '../utils/syncQueue'
+import {
+  guardarProveedorOAuthPendiente,
+  nombreProveedor,
+  obtenerRedirectOAuth,
+  perfilDesdeUsuario,
+  traducirErrorOAuth,
+} from '../utils/oauth'
 
 const inputClass =
   'w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm text-stone-800 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100'
@@ -18,13 +26,32 @@ function traducirErrorAuth(mensaje) {
   if (m.includes('failed to fetch') || m.includes('network')) {
     return 'No se pudo conectar con el servidor. Revisa tu señal e intenta de nuevo.'
   }
-  return mensaje || 'No se pudo completar la operación.'
+  return traducirErrorOAuth(mensaje)
+}
+
+function AvatarCuenta({ perfil }) {
+  const inicial = (perfil.nombre || perfil.correo || '?').trim().charAt(0).toUpperCase()
+  if (perfil.avatar) {
+    return (
+      <img
+        src={perfil.avatar}
+        alt=""
+        referrerPolicy="no-referrer"
+        className="size-12 shrink-0 rounded-full object-cover ring-2 ring-white"
+      />
+    )
+  }
+  return (
+    <span className="grid size-12 shrink-0 place-items-center rounded-full bg-emerald-700 text-lg font-bold text-white">
+      {inicial}
+    </span>
+  )
 }
 
 /**
  * Ventana de Cuenta y sincronización en la nube.
  * - Si Supabase no está configurado: muestra guía clara de 2 pasos + estado local.
- * - Si está configurado y no hay sesión: Iniciar sesión / Crear cuenta + "Seguir solo en este dispositivo".
+ * - Si está configurado y no hay sesión: Google / Apple, Iniciar sesión / Crear cuenta + "Seguir solo en este dispositivo".
  * - Si hay sesión: datos de cuenta, estado de cola, última sync (hora Colombia), Sincronizar ahora y Cerrar sesión.
  */
 export default function AuthModal({
@@ -36,6 +63,7 @@ export default function AuthModal({
   pendingCount,
   lastSyncAt,
   syncError,
+  oauthError = '',
   onSyncNow,
   onSignOut,
   onAviso,
@@ -48,17 +76,59 @@ export default function AuthModal({
   const [clave, setClave] = useState('')
   const [nombreFinca, setNombreFinca] = useState('')
   const [enviando, setEnviando] = useState(false)
+  const [oauthCargando, setOauthCargando] = useState(null) // 'google' | 'apple' | null
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
   const [confirmarSalida, setConfirmarSalida] = useState(false)
+  const perfil = perfilDesdeUsuario(user)
 
   useEffect(() => {
     if (open) {
-      setError('')
+      setError(oauthError || '')
       setInfo('')
       setConfirmarSalida(false)
+      setOauthCargando(null)
     }
-  }, [open])
+  }, [open, oauthError])
+
+  const entrarConProveedor = async (proveedor) => {
+    setError('')
+    setInfo('')
+
+    if (!configured || !client) {
+      return setError('La nube aún no está configurada en este dispositivo.')
+    }
+    if (!online) {
+      return setError('Sin señal en este momento. Puedes seguir trabajando en modo local y entrar cuando vuelva internet.')
+    }
+
+    setOauthCargando(proveedor)
+    try {
+      guardarProveedorOAuthPendiente(proveedor)
+      const opciones = {
+        redirectTo: obtenerRedirectOAuth(),
+      }
+      if (proveedor === 'google') {
+        opciones.queryParams = { prompt: 'select_account' }
+      }
+      if (proveedor === 'apple') {
+        opciones.scopes = 'name email'
+      }
+
+      const { error: authError } = await client.auth.signInWithOAuth({
+        provider: proveedor,
+        options: opciones,
+      })
+      if (authError) {
+        setOauthCargando(null)
+        setError(traducirErrorOAuth(authError.message))
+      }
+      // Si no hay error, el navegador sale hacia Google o Apple; el estado de carga se queda hasta entonces.
+    } catch (err) {
+      setOauthCargando(null)
+      setError(traducirErrorOAuth(err?.message))
+    }
+  }
 
   const enviar = async (e) => {
     e.preventDefault()
@@ -145,15 +215,37 @@ export default function AuthModal({
           </span>
         </div>
 
+        {!user && error && (
+          <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+            {error}
+          </p>
+        )}
+
         {/* Caso 1: Usuario con sesión iniciada */}
         {user ? (
           <>
             <div className="rounded-2xl border border-stone-200 bg-stone-50 p-4 text-sm">
               <p className="text-xs font-semibold uppercase tracking-wide text-stone-500">Cuenta activa</p>
-              <p className="mt-1 font-bold text-stone-900">{user.email}</p>
-              {user.user_metadata?.nombre_finca && (
-                <p className="text-xs text-stone-600">Finca: {user.user_metadata.nombre_finca}</p>
-              )}
+              <div className="mt-3 flex items-start gap-3">
+                <AvatarCuenta perfil={perfil} />
+                <div className="min-w-0">
+                  {perfil.nombre && <p className="font-bold text-stone-900">{perfil.nombre}</p>}
+                  <p className={'break-all font-bold text-stone-900' + (perfil.nombre ? ' text-sm font-semibold' : '')}>
+                    {perfil.correo || 'Sin correo visible'}
+                  </p>
+                  {perfil.correoPrivadoApple && (
+                    <p className="mt-0.5 text-xs text-stone-600">Correo privado de Apple (Relay)</p>
+                  )}
+                  {user.user_metadata?.nombre_finca && (
+                    <p className="text-xs text-stone-600">Finca: {user.user_metadata.nombre_finca}</p>
+                  )}
+                  {perfil.proveedor && (
+                    <p className="mt-1 text-xs font-medium text-emerald-800">
+                      Entraste con {nombreProveedor(perfil.proveedor)}
+                    </p>
+                  )}
+                </div>
+              </div>
               <div className="mt-3 flex flex-col gap-1 text-xs text-stone-600">
                 <p>
                   <strong>Cambios por subir:</strong> {pendingCount}
@@ -219,6 +311,13 @@ export default function AuthModal({
         ) : !configured ? (
           /* Caso 2: Supabase aún no configurado (modo local listo) */
           <>
+            <OAuthButtons
+              online={online}
+              configured={false}
+              onGoogle={() => entrarConProveedor('google')}
+              onApple={() => entrarConProveedor('apple')}
+            />
+
             <div className="flex flex-col gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm text-stone-800">
               <p className="flex items-center gap-2 font-bold text-emerald-900">
                 <Cloud className="size-4 text-emerald-700" /> Tus animales se guardan en este dispositivo
@@ -237,6 +336,10 @@ export default function AuthModal({
                   <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">VITE_SUPABASE_URL</code> y{' '}
                   <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">VITE_SUPABASE_ANON_KEY</code>.
                 </li>
+                <li>
+                  Activa Google y Apple siguiendo{' '}
+                  <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">supabase/oauth-google-apple.md</code>.
+                </li>
               </ol>
             </div>
 
@@ -251,6 +354,21 @@ export default function AuthModal({
         ) : (
           /* Caso 3: Supabase configurado, sin sesión */
           <>
+            <OAuthButtons
+              online={online}
+              configured={configured}
+              cargando={oauthCargando}
+              deshabilitado={enviando}
+              onGoogle={() => entrarConProveedor('google')}
+              onApple={() => entrarConProveedor('apple')}
+            />
+
+            <div className="flex items-center gap-3 text-xs font-semibold uppercase tracking-wide text-stone-400">
+              <span className="h-px flex-1 bg-stone-200" />
+              o con correo
+              <span className="h-px flex-1 bg-stone-200" />
+            </div>
+
             <div className="grid grid-cols-2 rounded-2xl bg-stone-100 p-1" role="tablist">
               <button
                 type="button"
@@ -285,6 +403,12 @@ export default function AuthModal({
                 <UserPlus className="size-4" /> Crear cuenta
               </button>
             </div>
+
+            {info && (
+              <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                {info}
+              </p>
+            )}
 
             <form onSubmit={enviar} noValidate className="flex flex-col gap-3">
               {tab === 'signup' && (
@@ -324,20 +448,9 @@ export default function AuthModal({
                 />
               </label>
 
-              {error && (
-                <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
-                  {error}
-                </p>
-              )}
-              {info && (
-                <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-                  {info}
-                </p>
-              )}
-
               <button
                 type="submit"
-                disabled={enviando}
+                disabled={enviando || Boolean(oauthCargando)}
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-600 disabled:opacity-60"
               >
                 <ShieldCheck className="size-4" />
@@ -354,6 +467,7 @@ export default function AuthModal({
             </button>
           </>
         )}
+
       </div>
     </Modal>
   )
