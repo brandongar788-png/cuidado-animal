@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#15803d"/>
+  <circle cx="256" cy="256" r="184" fill="#166534"/>
+  <!-- Orejas -->
+  <ellipse cx="142" cy="196" rx="46" ry="26" transform="rotate(-24 142 196)" fill="#fef3c7"/>
+  <ellipse cx="370" cy="196" rx="46" ry="26" transform="rotate(24 370 196)" fill="#fef3c7"/>
+  <!-- Cuernos -->
+  <path d="M174 156 C158 112 184 96 206 122" fill="none" stroke="#fde68a" stroke-width="22" stroke-linecap="round"/>
+  <path d="M338 156 C354 112 328 96 306 122" fill="none" stroke="#fde68a" stroke-width="22" stroke-linecap="round"/>
+  <!-- Cabeza -->
+  <rect x="166" y="148" width="180" height="196" rx="82" fill="#ffffff"/>
+  <!-- Mancha -->
+  <ellipse cx="298" cy="202" rx="34" ry="28" fill="#1c1917"/>
+  <!-- Ojos -->
+  <circle cx="216" cy="224" r="12" fill="#1c1917"/>
+  <circle cx="296" cy="224" r="12" fill="#1c1917"/>
+  <!-- Hocico -->
+  <rect x="178" y="264" width="156" height="92" rx="44" fill="#fecdd3"/>
+  <circle cx="222" cy="306" r="10" fill="#881337"/>
+  <circle cx="290" cy="306" r="10" fill="#881337"/>
+</svg>
